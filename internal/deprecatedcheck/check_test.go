@@ -1,4 +1,4 @@
-package main
+package deprecatedcheck
 
 import (
 	"os"
@@ -71,7 +71,7 @@ func New() { println("changed") }
 	runGit("add", ".")
 	runGit("commit", "-qm", "change")
 
-	got, err := check("comparison")
+	got, err := Check("comparison")
 	if err != nil {
 		t.Fatal(err)
 	}

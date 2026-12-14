@@ -1,0 +1,8 @@
+version: "2"
+linters:
+  default: all
+  settings:
+    deprecatedcheck:
+      base: origin/main
+    paramcheck:
+      max: 5
