@@ -40,6 +40,7 @@ func TestCheck(t *testing.T) {
 	runGit("config", "user.email", "test@example.com")
 	runGit("config", "commit.gpgsign", "false")
 	write("legacy/doc.go", "// Deprecated: Use the new package.\npackage legacy\n")
+	write("legacy/nested/doc.go", "// Deprecated: Use the new package.\npackage nested\n")
 	write("api.go", `package api
 // Deprecated: Use New.
 func Old() {}
@@ -52,11 +53,18 @@ func (OldType) OldMethod() {}
 // Deprecated: Use New.
 func Untouched() {}
 func New() {}
+// Deprecated: Use New.
+func SuppressedInHead() {}
+// Deprecated: Use New.
+//
+//nolint:deprecatedcheck
+type RemovedWithSuppression struct{}
 `)
 	runGit("add", ".")
 	runGit("commit", "-qm", "base")
 	runGit("branch", "comparison")
 	write("legacy/extra.go", "package legacy\n")
+	write("legacy/nested/extra.go", "package nested\n")
 	write("api.go", `package api
 func Old() {}
 // Deprecated: Use New.
@@ -67,11 +75,13 @@ func (OldType) OldMethod() { println("changed") }
 func Untouched() {}
 // Deprecated: Just marked in this change.
 func New() { println("changed") }
+//nolint:deprecatedcheck // This change is allowed.
+func SuppressedInHead() { println("changed") }
 `)
 	runGit("add", ".")
 	runGit("commit", "-qm", "change")
 
-	got, err := Check("comparison")
+	got, err := Check("comparison", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +91,17 @@ func New() { println("changed") }
 		"api.go:7: deprecated struct OldType changed (base revision)",
 		"api.go:9: deprecated method OldType.OldMethod changed (base revision)",
 		"legacy/extra.go:1: deprecated package legacy changed",
+		"legacy/nested/extra.go:1: deprecated package nested changed",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("findings = %q, want %q", got, want)
+	}
+	got, err = Check("comparison", []string{"legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = slices.Delete(want, 4, 5)
+	if !slices.Equal(got, want) {
+		t.Fatalf("with package exclusion: findings = %q, want %q", got, want)
 	}
 }

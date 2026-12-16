@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/vibecoder5/lam/internal/lintcomment"
 )
 
 const DefaultMax = 5
@@ -80,29 +82,10 @@ func checkFile(path string, max int, findings *[]string) error {
 			continue
 		}
 		count := decl.Type.Params.NumFields()
-		if count > max && !hasSuppression(decl.Doc) {
+		if count > max && !lintcomment.HasSuppression(decl.Doc, "paramcheck") {
 			*findings = append(*findings, fmt.Sprintf("%s: %s has %d parameters (maximum %d). Consider grouping related parameters in a struct.",
 				positions.PositionFor(decl.Name.Pos(), false), decl.Name.Name, count, max))
 		}
 	}
 	return nil
-}
-
-func hasSuppression(doc *ast.CommentGroup) bool {
-	if doc == nil {
-		return false
-	}
-	for _, comment := range doc.List {
-		list, ok := strings.CutPrefix(comment.Text, "//nolint:")
-		if !ok {
-			continue
-		}
-		list, _, _ = strings.Cut(list, "//")
-		for _, name := range strings.Split(list, ",") {
-			if strings.TrimSpace(name) == "paramcheck" {
-				return true
-			}
-		}
-	}
-	return false
 }

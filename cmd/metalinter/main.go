@@ -49,7 +49,8 @@ func run(args []string, out, stderr io.Writer) int {
 		check func() ([]string, error)
 	}{
 		{"deprecatedcheck", func() ([]string, error) {
-			return deprecatedcheck.Check(cfg.Linters.Settings.Deprecatedcheck.Base)
+			settings := cfg.Linters.Settings.Deprecatedcheck
+			return deprecatedcheck.Check(settings.Base, settings.ExcludePackages)
 		}},
 		{"paramcheck", func() ([]string, error) {
 			settings := cfg.Linters.Settings.Paramcheck

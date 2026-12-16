@@ -2,28 +2,42 @@ package deprecatedcheck
 
 import (
 	"bytes"
-
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/vibecoder5/lam/internal/lintcomment"
 )
 
 const DefaultBase = "origin/main"
 
 // Check reports changes to deprecated Go code between the merge base and HEAD.
-func Check(base string) ([]string, error) {
+func Check(base string, excludePackages []string) ([]string, error) {
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
 	}
+	rootDir := strings.TrimRight(string(root), "\r\n")
+	excluded := make(map[string]bool, len(excludePackages))
+	for _, directory := range excludePackages {
+		absolute, err := filepath.Abs(directory)
+		if err != nil {
+			return nil, err
+		}
+		relative, err := filepath.Rel(rootDir, absolute)
+		if err != nil || !filepath.IsLocal(relative) {
+			return nil, fmt.Errorf("excluded package %q must be within the Git repository", directory)
+		}
+		excluded[filepath.ToSlash(relative)] = true
+	}
 	inRepo := func(args ...string) ([]byte, error) {
-		return git(append([]string{"-C", strings.TrimRight(string(root), "\r\n")}, args...)...)
+		return git(append([]string{"-C", rootDir}, args...)...)
 	}
 	head, err := inRepo("rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -46,7 +60,7 @@ func Check(base string) ([]string, error) {
 	dirs := make(map[string]bool)
 	var changedGo []string
 	for _, name := range nulPaths(changed) {
-		if strings.HasSuffix(name, ".go") {
+		if strings.HasSuffix(name, ".go") && !excluded[path.Dir(name)] {
 			changedGo = append(changedGo, name)
 			dirs[path.Dir(name)] = true
 		}
@@ -89,7 +103,7 @@ func Check(base string) ([]string, error) {
 			continue
 		}
 		old := oldFiles[name]
-		if !slices.ContainsFunc(old.declarations, func(decl declaration) bool { return decl.deprecated }) {
+		if !slices.ContainsFunc(old.declarations, declaration.checked) {
 			continue
 		}
 		var current sourceFile
@@ -100,7 +114,7 @@ func Check(base string) ([]string, error) {
 			}
 		}
 		for _, decl := range old.declarations {
-			if decl.deprecated && !slices.ContainsFunc(current.declarations, decl.sameSource) {
+			if decl.checked() && !slices.ContainsFunc(current.declarations, decl.unchangedOrSuppressed) {
 				findings = append(findings, fmt.Sprintf("%s:%d: deprecated %s changed (base revision)", name, decl.line, decl.name))
 			}
 		}
@@ -119,10 +133,15 @@ type declaration struct {
 	source     string
 	line       int
 	deprecated bool
+	suppressed bool
 }
 
-func (d declaration) sameSource(other declaration) bool {
-	return d.name == other.name && d.source == other.source
+func (d declaration) checked() bool {
+	return d.deprecated && !d.suppressed
+}
+
+func (d declaration) unchangedOrSuppressed(other declaration) bool {
+	return d.name == other.name && (d.source == other.source || other.suppressed)
 }
 
 func readSource(runGit func(...string) ([]byte, error), ref, name string) (sourceFile, error) {
@@ -136,7 +155,7 @@ func readSource(runGit func(...string) ([]byte, error), ref, name string) (sourc
 		return sourceFile{}, err
 	}
 	result := sourceFile{packageName: file.Name.Name, deprecatedPackage: deprecated(file.Doc)}
-	add := func(label string, node ast.Node, doc *ast.CommentGroup, inherited bool) {
+	add := func(label string, node ast.Node, doc, groupDoc *ast.CommentGroup) {
 		start, end := positions.PositionFor(node.Pos(), false), positions.PositionFor(node.End(), false)
 		snippet := string(source[start.Offset:end.Offset])
 		if doc != nil {
@@ -144,7 +163,9 @@ func readSource(runGit func(...string) ([]byte, error), ref, name string) (sourc
 			snippet = string(source[docStart:start.Offset]) + snippet
 		}
 		result.declarations = append(result.declarations, declaration{
-			name: label, source: snippet, line: start.Line, deprecated: inherited || deprecated(doc),
+			name: label, source: snippet, line: start.Line,
+			deprecated: deprecated(doc) || deprecated(groupDoc),
+			suppressed: lintcomment.HasSuppression(doc, "deprecatedcheck") || lintcomment.HasSuppression(groupDoc, "deprecatedcheck"),
 		})
 	}
 	for _, decl := range file.Decls {
@@ -154,7 +175,7 @@ func readSource(runGit func(...string) ([]byte, error), ref, name string) (sourc
 			if decl.Recv != nil {
 				label = "method " + receiverName(decl.Recv.List[0].Type) + "." + decl.Name.Name
 			}
-			add(label, decl, decl.Doc, false)
+			add(label, decl, decl.Doc, nil)
 		case *ast.GenDecl:
 			for _, spec := range decl.Specs {
 				typed, ok := spec.(*ast.TypeSpec)
@@ -166,10 +187,10 @@ func readSource(runGit func(...string) ([]byte, error), ref, name string) (sourc
 				}
 				label := "struct " + typed.Name.Name
 				if !decl.Lparen.IsValid() {
-					add(label, decl, decl.Doc, false)
+					add(label, decl, decl.Doc, nil)
 					continue
 				}
-				add(label, typed, typed.Doc, deprecated(decl.Doc))
+				add(label, typed, typed.Doc, decl.Doc)
 				if decl.Doc != nil {
 					docStart := positions.PositionFor(decl.Doc.Pos(), false).Offset
 					docEnd := positions.PositionFor(decl.Doc.End(), false).Offset

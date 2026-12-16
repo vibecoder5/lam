@@ -21,7 +21,8 @@ type config struct {
 		Disable  []string `yaml:"disable"`
 		Settings struct {
 			Deprecatedcheck struct {
-				Base string `yaml:"base"`
+				Base            string   `yaml:"base"`
+				ExcludePackages []string `yaml:"exclude-packages"`
 			} `yaml:"deprecatedcheck"`
 			Paramcheck struct {
 				Max             int      `yaml:"max"`
@@ -70,11 +71,19 @@ func loadConfig(path string) (config, error) {
 	if cfg.Linters.Settings.Paramcheck.Max < 0 {
 		return config{}, fmt.Errorf("%s: paramcheck.max must be non-negative", path)
 	}
-	for i, dir := range cfg.Linters.Settings.Paramcheck.ExcludePackages {
-		if !filepath.IsLocal(dir) {
-			return config{}, fmt.Errorf("%s: paramcheck.exclude-packages entry %q must be a relative directory within the configuration directory", path, dir)
+	for _, exclusion := range []struct {
+		linter string
+		dirs   []string
+	}{
+		{"deprecatedcheck", cfg.Linters.Settings.Deprecatedcheck.ExcludePackages},
+		{"paramcheck", cfg.Linters.Settings.Paramcheck.ExcludePackages},
+	} {
+		for i, dir := range exclusion.dirs {
+			if !filepath.IsLocal(dir) {
+				return config{}, fmt.Errorf("%s: %s.exclude-packages entry %q must be a relative directory within the configuration directory", path, exclusion.linter, dir)
+			}
+			exclusion.dirs[i] = filepath.Join(filepath.Dir(path), dir)
 		}
-		cfg.Linters.Settings.Paramcheck.ExcludePackages[i] = filepath.Join(filepath.Dir(path), dir)
 	}
 	if cfg.Linters.Settings.Deprecatedcheck.Base == "" {
 		return config{}, fmt.Errorf("%s: deprecatedcheck.base must not be empty", path)
