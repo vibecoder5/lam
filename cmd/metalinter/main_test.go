@@ -8,6 +8,64 @@ import (
 	"testing"
 )
 
+func TestParamcheckExclusions(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"legacy/api.go":        "package legacy\nfunc Excluded(a int) {}\n",
+		"legacy/nested/api.go": "package nested\nfunc Nested(a int) {}\n",
+		"other/legacy/api.go":  "package legacy\nfunc SameName(a int) {}\n",
+		"api.go": `package api
+type API struct{}
+//nolint:paramcheck // External interface.
+func Hidden(a int) {}
+//nolint:other,paramcheck // External interface.
+func (API) HiddenMethod(a int) {}
+//nolint:other // This directive only applies to another linter.
+func Visible(a int) {}
+`,
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configPath := filepath.Join(dir, ".metalinter.yml")
+	cfg := `version: "2"
+linters:
+  default: none
+  enable: [paramcheck]
+  settings:
+    paramcheck:
+      max: 0
+      exclude-packages: [legacy]
+`
+	if err := os.WriteFile(configPath, []byte(cfg), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, filepath.Join(dir, "legacy", "api.go")} {
+		var out, stderr bytes.Buffer
+		code := run([]string{"run", "-c", configPath, path}, &out, &stderr)
+		if path != dir {
+			if code != 0 || out.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf("excluded file: exit = %d, stdout = %q, stderr = %q", code, &out, &stderr)
+			}
+			continue
+		}
+		if code != 1 || stderr.Len() != 0 || strings.Count(out.String(), "\n") != 3 {
+			t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, &out, &stderr)
+		}
+		for _, name := range []string{"Visible", "Nested", "SameName"} {
+			if !strings.Contains(out.String(), name+" has 1 parameters") {
+				t.Errorf("missing diagnostic for %s in %q", name, &out)
+			}
+		}
+	}
+}
+
 func TestRunWithConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sample.go")

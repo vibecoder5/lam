@@ -52,7 +52,8 @@ func run(args []string, out, stderr io.Writer) int {
 			return deprecatedcheck.Check(cfg.Linters.Settings.Deprecatedcheck.Base)
 		}},
 		{"paramcheck", func() ([]string, error) {
-			return paramcheck.Check(flags.Args(), cfg.Linters.Settings.Paramcheck.Max)
+			settings := cfg.Linters.Settings.Paramcheck
+			return paramcheck.Check(flags.Args(), settings.Max, settings.ExcludePackages)
 		}},
 	}
 	names := make([]string, 0, len(linters))
